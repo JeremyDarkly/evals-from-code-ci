@@ -11,11 +11,14 @@
  * - AI Config `policy-agent` (or LD_AI_CONFIG_KEY) with variations `grounded` and
  *   `concise`, the judges attached, `grounded` as the production fallthrough, and
  *   Platinum members targeted to `concise`
+ * - AI Config `triage-agent` (or LD_TRIAGE_CONFIG_KEY) with variation `default`
+ *   as the production fallthrough. The member chat (src/chat.js) runs it first.
  *
  * Needs LD_API_TOKEN with permission to write AI Configs in the project.
  */
 
 import { CONFIG_KEY } from '../src/agent.js';
+import { TRIAGE_KEY } from '../src/chat.js';
 import { TOOLS } from '../src/tools.js';
 
 const BASE = (process.env.LD_API_BASE_URI ?? 'https://app.launchdarkly.com').replace(/\/+$/, '');
@@ -36,6 +39,13 @@ const VARIATIONS = {
   grounded: SYSTEM_PROMPT,
   concise: `${SYSTEM_PROMPT}\n\nKeep the answer to two sentences before the Source line.`,
 };
+
+const TRIAGE_PROMPT = `You route messages from ToggleHealth members. Reply with JSON only, no other text.
+
+Reply {"route": "policy"} when the member asks about their own plan: what it covers, copays, deductibles,
+premiums, referrals, prescriptions, networks, claims or preauthorization.
+Reply {"route": "member_services"} for anything else, such as changing an address, a billing dispute,
+a complaint, or asking to speak to a person.`;
 
 const JUDGES = {
   'policy-accuracy': `You grade a health insurance assistant's answer against a reference answer.
@@ -167,6 +177,29 @@ await patch(
   `${CONFIG_KEY} targeting`,
   `ai-configs/${CONFIG_KEY}/targeting`,
   { environmentKey: ENVIRONMENT, instructions },
+  true,
+);
+
+await create(`config ${TRIAGE_KEY}`, 'ai-configs', { key: TRIAGE_KEY, name: 'Triage agent', mode: 'completion' });
+await create(`${TRIAGE_KEY} variation default`, `ai-configs/${TRIAGE_KEY}/variations`, {
+  key: 'default',
+  name: 'default',
+  modelConfigKey: `OpenAI.${AGENT_MODEL}`,
+  model: model(AGENT_MODEL),
+  messages: [{ role: 'system', content: TRIAGE_PROMPT }],
+});
+const [triageStatus, triageTargeting] = await request('GET', `ai-configs/${TRIAGE_KEY}/targeting`);
+if (triageStatus !== 200) {
+  fail(`read ${TRIAGE_KEY} targeting: ${triageStatus} ${triageTargeting.message ?? JSON.stringify(triageTargeting)}`);
+}
+const triageIds = Object.fromEntries(triageTargeting.variations.map((v) => [v.value._ldMeta.variationKey, v._id]));
+await patch(
+  `${TRIAGE_KEY} targeting`,
+  `ai-configs/${TRIAGE_KEY}/targeting`,
+  {
+    environmentKey: ENVIRONMENT,
+    instructions: [{ kind: 'updateFallthroughVariationOrRollout', variationId: triageIds.default }],
+  },
   true,
 );
 

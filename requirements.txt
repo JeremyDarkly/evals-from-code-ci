@@ -1,4 +1,7 @@
 launchdarkly-ai-server[ld]==1.0.0
 launchdarkly-ai-openai-messages==1.0.0
 python-dotenv>=1.0
+fastapi>=0.115
+uvicorn>=0.30
+httpx>=0.27
 pytest>=8

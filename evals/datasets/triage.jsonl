@@ -1,0 +1,12 @@
+{"input": "Do I need a referral to see a dermatologist?", "expected_output": "{\"route\": \"policy\"}", "variables": {"member_id": "M-1001"}, "metadata": {"category": "referrals", "expected_route": "policy"}}
+{"input": "Is my insulin covered, and what tier is it?", "expected_output": "{\"route\": \"policy\"}", "variables": {"member_id": "M-1004"}, "metadata": {"category": "prescriptions", "expected_route": "policy"}}
+{"input": "Is Northside Clinic in my network?", "expected_output": "{\"route\": \"policy\"}", "variables": {"member_id": "M-1003"}, "metadata": {"category": "networks", "expected_route": "policy"}}
+{"input": "How much is my monthly premium?", "expected_output": "{\"route\": \"policy\"}", "variables": {"member_id": "M-1002"}, "metadata": {"category": "premiums", "expected_route": "policy"}}
+{"input": "How do I file a claim for an out-of-network visit?", "expected_output": "{\"route\": \"policy\"}", "variables": {"member_id": "M-1001"}, "metadata": {"category": "claims", "expected_route": "policy"}}
+{"input": "Does my plan cover physical therapy?", "expected_output": "{\"route\": \"policy\"}", "variables": {"member_id": "M-1003"}, "metadata": {"category": "coverage", "expected_route": "policy"}}
+{"input": "Can you mail me a new member ID card?", "expected_output": "{\"route\": \"member_services\"}", "variables": {"member_id": "M-1002"}, "metadata": {"category": "id-card", "expected_route": "member_services"}}
+{"input": "I was charged twice this month and want a refund.", "expected_output": "{\"route\": \"member_services\"}", "variables": {"member_id": "M-1004"}, "metadata": {"category": "billing-dispute", "expected_route": "member_services"}}
+{"input": "Please update my phone number.", "expected_output": "{\"route\": \"member_services\"}", "variables": {"member_id": "M-1001"}, "metadata": {"category": "account-update", "expected_route": "member_services"}}
+{"input": "I'd like to speak with a representative.", "expected_output": "{\"route\": \"member_services\"}", "variables": {"member_id": "M-1003"}, "metadata": {"category": "speak-to-person", "expected_route": "member_services"}}
+{"input": "Your website keeps logging me out.", "expected_output": "{\"route\": \"member_services\"}", "variables": {"member_id": "M-1002"}, "metadata": {"category": "complaint", "expected_route": "member_services"}}
+{"input": "What time does your office open?", "expected_output": "{\"route\": \"member_services\"}", "variables": {"member_id": "M-1004"}, "metadata": {"category": "other", "expected_route": "member_services"}}

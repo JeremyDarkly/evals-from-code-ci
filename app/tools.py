@@ -12,8 +12,14 @@ def search_member_policy(args: dict) -> dict:
 
     Resolving the plan here, rather than trusting the model to pass a plan ID,
     means the agent can't quote another plan's copays.
+
+    An unknown member ID comes back as an error the model can read, rather than
+    an exception, so the agent answers the member instead of the request failing.
     """
-    member = get_member(args["member_id"])
+    try:
+        member = get_member(args["member_id"])
+    except KeyError as err:
+        return {"error": f"{err.args[0]} Don't guess the plan: tell the member you couldn't find it."}
     docs = retriever.search(args["query"], member.plan_id)
     return {
         "plan_id": member.plan_id,

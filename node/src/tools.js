@@ -13,9 +13,17 @@ const MAX_EXCERPT_CHARS = 2500;
  *
  * Resolving the plan here, rather than trusting the model to pass a plan ID,
  * means the agent can't quote another plan's copays.
+ *
+ * An unknown member ID comes back as an error the model can read, rather than
+ * an exception, so the agent answers the member instead of the request failing.
  */
 export function searchMemberPolicy({ member_id, query }) {
-  const member = getMember(member_id);
+  let member;
+  try {
+    member = getMember(member_id);
+  } catch (err) {
+    return { error: `${err.message} Don't guess the plan: tell the member you couldn't find it.` };
+  }
   return {
     plan_id: member.planId,
     plan_name: member.planName,

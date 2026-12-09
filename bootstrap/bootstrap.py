@@ -9,6 +9,8 @@ Creates, in LD_PROJECT_KEY:
 - AI Config `policy-agent` (or LD_AI_CONFIG_KEY) with variations `grounded` and
   `concise`, the judges attached, `grounded` as the production fallthrough, and
   Platinum members targeted to `concise`
+- AI Config `triage-agent` (or LD_TRIAGE_CONFIG_KEY) with variation `default`
+  as the production fallthrough. The member chat (app/chat.py) runs it first.
 
 Needs LD_API_TOKEN with permission to write AI Configs in the project.
 """
@@ -20,6 +22,7 @@ import urllib.error
 import urllib.request
 
 from app.agent import CONFIG_KEY
+from app.chat import TRIAGE_KEY
 from app.tools import TOOLS
 
 BASE = os.environ.get("LD_API_BASE_URI", "https://app.launchdarkly.com").rstrip("/")
@@ -40,6 +43,13 @@ VARIATIONS = {
     "grounded": SYSTEM_PROMPT,
     "concise": SYSTEM_PROMPT + "\n\nKeep the answer to two sentences before the Source line.",
 }
+
+TRIAGE_PROMPT = """You route messages from ToggleHealth members. Reply with JSON only, no other text.
+
+Reply {"route": "policy"} when the member asks about their own plan: what it covers, copays, deductibles,
+premiums, referrals, prescriptions, networks, claims or preauthorization.
+Reply {"route": "member_services"} for anything else, such as changing an address, a billing dispute,
+a complaint, or asking to speak to a person."""
 
 JUDGES = {
     "policy-accuracy": {
@@ -167,6 +177,20 @@ def main() -> None:
         })
     ld.patch(f"{CONFIG_KEY} targeting", f"ai-configs/{CONFIG_KEY}/targeting",
              {"environmentKey": ENVIRONMENT, "instructions": instructions}, semantic=True)
+
+    ld.create(f"config {TRIAGE_KEY}", "ai-configs", {"key": TRIAGE_KEY, "name": "Triage agent", "mode": "completion"})
+    ld.create(f"{TRIAGE_KEY} variation default", f"ai-configs/{TRIAGE_KEY}/variations", {
+        "key": "default", "name": "default", "modelConfigKey": f"OpenAI.{AGENT_MODEL}", "model": model(AGENT_MODEL),
+        "messages": [{"role": "system", "content": TRIAGE_PROMPT}],
+    })
+    status, targeting = ld.request("GET", f"ai-configs/{TRIAGE_KEY}/targeting")
+    if status != 200:
+        sys.exit(f"failed   read {TRIAGE_KEY} targeting: {status} {targeting.get('message', targeting)}")
+    ids = {v["value"]["_ldMeta"].get("variationKey"): v["_id"] for v in targeting["variations"]}
+    ld.patch(f"{TRIAGE_KEY} targeting", f"ai-configs/{TRIAGE_KEY}/targeting", {
+        "environmentKey": ENVIRONMENT,
+        "instructions": [{"kind": "updateFallthroughVariationOrRollout", "variationId": ids["default"]}],
+    }, semantic=True)
 
     print("\nNext: upload evals/datasets/full.jsonl as dataset `policy-agent-full` under Library > Datasets.")
 
