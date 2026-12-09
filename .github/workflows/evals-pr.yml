@@ -57,14 +57,50 @@ jobs:
         # Advisory until the repository variable EVALS_BLOCKING is "true": a failed
         # eval shows in the job summary but doesn't fail the job.
         run: python -m evals.run_evals --dataset evals/datasets/pr.jsonl ${{ vars.EVALS_BLOCKING == 'true' && '--blocking' || '' }}
+      # Runs even when the step above fails, so both configs report.
+      - name: Run the triage eval set
+        if: ${{ !cancelled() }}
+        env:
+          LD_SDK_KEY: ${{ secrets.LD_SDK_KEY }}
+          LD_API_TOKEN: ${{ secrets.LD_API_TOKEN }}
+          LD_PROJECT_KEY: ${{ vars.LD_PROJECT_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python -m evals.run_evals --triage --dataset evals/datasets/triage.jsonl ${{ vars.EVALS_BLOCKING == 'true' && '--blocking' || '' }}
+
+  # Sends the end-to-end rows through the running app's /api/chat, so it also tests
+  # the code between the triage and policy agents.
+  e2e:
+    needs: [changes, offline]
+    if: needs.changes.outputs.app == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      LD_SDK_KEY: ${{ secrets.LD_SDK_KEY }}
+      LD_API_TOKEN: ${{ secrets.LD_API_TOKEN }}
+      LD_PROJECT_KEY: ${{ vars.LD_PROJECT_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - name: Start the app
+        run: |
+          uvicorn app.server:app --port 8000 > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:8000/health && exit 0; sleep 1; done
+          cat server.log; exit 1
+      - name: Run the end-to-end eval set
+        run: python -m evals.run_evals --e2e --dataset evals/datasets/e2e.jsonl ${{ vars.EVALS_BLOCKING == 'true' && '--blocking' || '' }}
+      - name: Show the app log
+        if: failure()
+        run: cat server.log
 
   # The check to require. It reports on every pull request, including ones that skip
   # the evals, and fails when any job above failed.
   evals-gate:
-    needs: [changes, offline, evals]
+    needs: [changes, offline, evals, e2e]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - run: |
-          echo "offline: ${{ needs.offline.result }}, evals: ${{ needs.evals.result }}"
+          echo "offline: ${{ needs.offline.result }}, evals: ${{ needs.evals.result }}, e2e: ${{ needs.e2e.result }}"
           [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "false" ]

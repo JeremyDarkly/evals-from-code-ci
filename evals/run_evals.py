@@ -2,10 +2,19 @@
 
     python -m evals.run_evals --dataset evals/datasets/pr.jsonl
     python -m evals.run_evals --dataset-key policy-agent-full --variation grounded --blocking
+    python -m evals.run_evals --triage --dataset evals/datasets/triage.jsonl
+    python -m evals.run_evals --e2e --dataset evals/datasets/e2e.jsonl
+
+With --triage, the rows run against the triage-agent config instead, scored on
+the route it picks. See evals/triage.py.
+
+With --e2e, each row goes through the running app's /api/chat instead (start it
+with `uvicorn app.server:app`), and one evaluation covers the whole chat. See
+evals/e2e.py.
 
 Each member in the dataset is a LaunchDarkly context, so different members can
-be served different policy-agent variations. The script asks LaunchDarkly which
-variation each member gets and runs one evaluation per variation, using the
+be served different variations. The script asks LaunchDarkly which
+variation of the config each member gets and runs one evaluation per variation, using the
 same handler and tool implementations the app uses in production.
 """
 
@@ -29,9 +38,11 @@ from launchdarkly_ai_server.evaluations import (
 )
 
 from app.agent import CONFIG_KEY, handler
+from app.chat import TRIAGE_KEY
 from app.members import get_member
 from app.tools import TOOLS
 
+from . import e2e, triage
 from .scorers import SCORERS
 
 EVAL_TOOLS = [
@@ -58,28 +69,28 @@ def load_rows(path: Path) -> list[dict]:
     return rows
 
 
-async def served_variation(member_id: str) -> str:
-    inspected = await inspect_config(CONFIG_KEY, get_member(member_id).context())
+async def served_variation(config_key: str, member_id: str) -> str:
+    inspected = await inspect_config(config_key, get_member(member_id).context())
     if not inspected["enabled"] or not inspected["meta"]:
-        raise SystemExit(f"{CONFIG_KEY} is off or unreachable for member {member_id}")
+        raise SystemExit(f"{config_key} is off or unreachable for member {member_id}")
     return inspected["meta"]["variationKey"]
 
 
-async def group_by_variation(rows: list[dict]) -> dict[str, list[dict]]:
+async def group_by_variation(config_key: str, rows: list[dict]) -> dict[str, list[dict]]:
     groups: dict[str, list[dict]] = defaultdict(list)
     variations = {}
     for row in rows:
         member_id = row["variables"]["member_id"]
         if member_id not in variations:
-            variations[member_id] = await served_variation(member_id)
+            variations[member_id] = await served_variation(config_key, member_id)
         groups[variations[member_id]].append(row)
     return groups
 
 
-def report(results: dict[str, EvalRunResult], blocking: bool) -> str:
+def report(results: dict[str, EvalRunResult], blocking: bool, title: str = "Policy agent evals") -> str:
     passed = all(r.passed for r in results.values())
     mode = "blocking" if blocking else "advisory"
-    lines = [f"## Policy agent evals: {'passed' if passed else 'failed'} ({mode})", ""]
+    lines = [f"## {title}: {'passed' if passed else 'failed'} ({mode})", ""]
     lines.append("| Variation | Result | Passed | Failed | Errored | Run |")
     lines.append("|---|---|---|---|---|---|")
     for variation, r in results.items():
@@ -100,7 +111,12 @@ async def main() -> int:
     source.add_argument("--dataset-key", help="key of a dataset stored in LaunchDarkly")
     parser.add_argument("--variation", help="variation to run a hosted dataset against")
     parser.add_argument("--blocking", action="store_true", help="exit 1 when the evaluation fails")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--triage", action="store_true", help="run the rows against the triage-agent config")
+    mode.add_argument("--e2e", action="store_true", help="send each row through the running app's /api/chat")
     args = parser.parse_args()
+    if args.e2e and not args.dataset:
+        parser.error("--e2e needs --dataset: the end-to-end rows are local")
     if args.dataset_key and not args.variation:
         parser.error("--dataset-key needs --variation: every row of a hosted dataset runs against one variation")
 
@@ -111,31 +127,55 @@ async def main() -> int:
         filter(None, [os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")])
     ) or str(int(time.time()))
     try:
-        if args.dataset:
-            groups = await group_by_variation(load_rows(args.dataset))
+        if args.e2e:
+            # The app picks each agent's variation per member, as it does for real
+            # traffic, so one run covers every row. The OpenAI handler is there for
+            # the policy-accuracy judge.
+            results = {
+                "chat (end to end)": await evals.run(
+                    key=f"chat-e2e-{run_id}",
+                    dataset=load_rows(args.dataset),
+                    generation=e2e.GENERATION,
+                    handlers=[e2e.handler, handler()],
+                    tools=[],
+                    criteria=e2e.CRITERIA,
+                )
+            }
+            title = "Member chat evals (end to end)"
         else:
-            groups = {args.variation: args.dataset_key}
-
-        results = {}
-        for variation, dataset in groups.items():
-            results[variation] = await evals.run(
-                key=f"{CONFIG_KEY}-{variation}-{run_id}",
-                dataset=dataset,
-                handler=handler(),
-                ai_config=AIConfig(CONFIG_KEY, variation),
-                tools=EVAL_TOOLS,
-                criteria=CRITERIA,
-            )
+            if args.triage:
+                # Triage has no tools: it only replies with the route.
+                config_key, tools, criteria, title = TRIAGE_KEY, [], triage.CRITERIA, "Triage agent evals"
+            else:
+                config_key, tools, criteria, title = CONFIG_KEY, EVAL_TOOLS, CRITERIA, "Policy agent evals"
+            if args.dataset:
+                groups = await group_by_variation(config_key, load_rows(args.dataset))
+            else:
+                groups = {args.variation: args.dataset_key}
+            results = {}
+            for variation, dataset in groups.items():
+                results[variation] = await evals.run(
+                    key=f"{config_key}-{variation}-{run_id}",
+                    dataset=dataset,
+                    handler=handler(),
+                    ai_config=AIConfig(config_key, variation),
+                    tools=tools,
+                    criteria=criteria,
+                )
     finally:
         await shutdown()
 
-    summary = report(results, args.blocking)
+    return finish(results, args.blocking, title)
+
+
+def finish(results: dict[str, EvalRunResult], blocking: bool, title: str = "Policy agent evals") -> int:
+    summary = report(results, blocking, title)
     print(summary)
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(step_summary, "a") as f:
             f.write(summary)
     passed = all(r.passed for r in results.values())
-    return 1 if args.blocking and not passed else 0
+    return 1 if blocking and not passed else 0
 
 
 if __name__ == "__main__":

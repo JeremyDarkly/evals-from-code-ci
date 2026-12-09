@@ -50,9 +50,41 @@ npm run agent -- M-1001 "What's my specialist copay?"
 npm run evals -- --dataset ../evals/datasets/pr.jsonl
 ```
 
+## Member chat and end-to-end evals
+
+The app's chat runs two configs. `triage-agent` reads the member's message and replies `{"route": "policy"}` or `{"route": "member_services"}`. Policy questions go to `policy-agent` with the member's ID; anything else gets a fixed Member Services reply. `app/chat.py` (`node/src/chat.js`) holds that handoff, and `app/server.py` (`node/src/server.js`) serves it as `POST /api/chat`.
+
+`triage-agent` has config-level evals of its own. They run each row of `evals/datasets/triage.jsonl` against the variation each member is served, the same way the policy-agent evals do:
+
+```bash
+python -m evals.run_evals --triage --dataset evals/datasets/triage.jsonl
+```
+
+```bash
+cd node
+npm run evals -- --triage --dataset ../evals/datasets/triage.jsonl
+```
+
+Two scorers grade each reply, with no judge: `routes-correctly` checks that the app would send it to the row's `expected_route`, and `replies-in-json` checks that the reply is the bare JSON the app reads. The app sends a reply it can't read to Member Services, so without the second scorer, a reply wrapped in prose would still pass every Member Services row.
+
+The config-level evals test each config alone: `policy-agent` with each row supplying `member_id`, and `triage-agent` with each row's message. They can't see a bug in the handoff, such as the chat forgetting to pass `member_id`. The end-to-end evals send each row of `evals/datasets/e2e.jsonl` through the running app instead, and read the trace it returns when the request sets `include_trace`:
+
+```bash
+uvicorn app.server:app --port 8000 &
+python -m evals.run_evals --e2e --dataset evals/datasets/e2e.jsonl
+```
+
+```bash
+cd node
+npm run server &
+npm run evals -- --e2e --dataset ../evals/datasets/e2e.jsonl
+```
+
+Each row is graded by the `policy-accuracy` judge and two scorers: `routed` checks that triage picked the row's `expected_route`, and `handed-off` checks that the policy agent got the member's question and member ID, or didn't run for a Member Services row. Set `CHAT_URL` to evaluate an app running somewhere other than `http://localhost:8000`.
+
 ## Datasets
 
-`evals/datasets/pr.jsonl` has 6 rows and runs on every pull request. `full.jsonl` has 20 rows and runs on a schedule. Both are sent as inline rows, so they're versioned with the code they test.
+`evals/datasets/pr.jsonl` has 6 rows and runs on every pull request. `full.jsonl` has 20 rows and runs on a schedule. `triage.jsonl` has 12 rows and runs on every pull request and on the schedule. `e2e.jsonl` has 8 rows and runs on every pull request. All four are sent as inline rows, so they're versioned with the code they test.
 
 To keep a dataset in LaunchDarkly instead, upload `full.jsonl` under **Library > Datasets** and pass its key. A hosted dataset runs every row against one variation:
 
